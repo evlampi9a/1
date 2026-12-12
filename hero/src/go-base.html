@@ -387,7 +387,7 @@ function drawGraph(){
 }
 
 // ---------- search tree (MODE search) ----------
-const DEPTH=5, LEVEL=.95;
+const DEPTH=5, LEVEL=.8;
 function buildTree(cs,c){
   const br=cs.map((m,k)=>{
     let b=playOn(board,m.x,m.y,c).b, cc=-c; const path=[{x:m.x,y:m.y,c}];
@@ -416,7 +416,7 @@ function resize(){W=innerWidth;H=innerHeight;mobile=W/H<.9;DPR=Math.min(devicePi
   cv.width=W*DPR|0;cv.height=H*DPR|0;buildRT(cv.width,cv.height);}
 addEventListener('resize',resize);resize();
 
-const ms={x:0,y:0,sx:0,sy:0,on:false};
+const ms={x:0,y:0,sx:0,sy:0,on:false}; let camS=null;
 let cam,VP,hover=null,now=0;
 addEventListener('pointermove',e=>{ms.x=e.clientX/W*2-1;ms.y=1-e.clientY/H*2;ms.on=true;});
 document.addEventListener('pointerleave',()=>{ms.on=false;});
@@ -482,16 +482,36 @@ function frame(ts){
   cands.forEach(c=>{TD[idx(c.x,c.y)*4+2]=Math.min(1,c.p*1.3+.25);});
   gl.bindTexture(gl.TEXTURE_2D,tex); gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,19,19,gl.RGBA,gl.FLOAT,TD);
 
-  // ---- camera
-  const intro=Math.min(now/3,1), ie=ease(intro);
-  const off=mobile?[0,0,0]:[-3.9,0,0];
-  const az=.55+Math.sin(now*.04)*.1+ms.sx*.12+(1-ie)*.5;
-  const el=(mobile?1.0:(SEARCH?.56:.78))-ms.sy*.06+(1-ie)*.3;
-  const R=(mobile?(SEARCH?42:39):(SEARCH?21:19.5))*(1+(1-ie)*.25);
-  const tgt=add(off,mobile?[0,SEARCH?3.4:2.6,0]:[0,SEARCH?1.3:0,.6]);
-  const e=add(tgt,[Math.sin(az)*Math.cos(el)*R,Math.sin(el)*R,Math.cos(az)*Math.cos(el)*R]);
-  const L=look(e,tgt); cam={e,x:L.x,y:L.y,z:L.z};
-  VP=m4(persp(FOV,W/H,.5,200),L.m);
+  // ---- camera: a low (~30°) follow-cam that roams over the board, framing up to ~1/4 of it
+  const intro=Math.min(now/3.5,1), ie=ease(intro);
+  const poi=[];
+  if(last[0]>=0) poi.push(wp(last[0],last[1]));
+  cands.forEach(c=>poi.push(wp(c.x,c.y)));
+  if(tree) tree.br.forEach(b=>b.path.forEach(nd=>poi.push(wp(nd.x,nd.y))));
+  if(hover) poi.push(wp(hover[0],hover[1]));
+  if(!poi.length) poi.push(wp(15,3));
+  let fx=0,fz=0; poi.forEach(p=>{fx+=p[0];fz+=p[2];}); fx/=poi.length; fz/=poi.length;
+  let rad=0; poi.forEach(p=>{rad=Math.max(rad,Math.hypot(p[0]-fx,p[2]-fz));});
+  const lim=9*S-1.6; fx=clamp(fx,-lim,lim); fz=clamp(fz,-lim,lim);
+  const thinking=!!tree&&tree.chosen<0;
+  let dTarget=clamp(6.2+rad*1.1,6.2,10.8)+(thinking?3.4:0);
+  if(now-lastT<1.2) dTarget-=.9*Math.sin(clamp((now-lastT)/1.2,0,1)*Math.PI);   // punch-in on a move
+  if(mobile) dTarget*=1.7;
+  const kf=1-Math.exp(-dt*1.1), kd=1-Math.exp(-dt*.8);
+  if(!camS) camS={fx,fz,fy:0,d:dTarget};
+  camS.fx=lerp(camS.fx,fx,kf); camS.fz=lerp(camS.fz,fz,kf); camS.fy=lerp(camS.fy,thinking?2.1:.15,kf); camS.d=lerp(camS.d,dTarget,kd);
+  const dist=lerp(30,camS.d,ie);
+  const az=.55+Math.sin(now*.045)*.38+ms.sx*.1+(1-ie)*.6;
+  const el=lerp(1.05,(mobile?.62:.52)-ms.sy*.05,ie);
+  const focus=[lerp(0,camS.fx,ie),camS.fy,lerp(0,camS.fz,ie)];
+  let e=add(focus,[Math.sin(az)*Math.cos(el)*dist,Math.sin(el)*dist,Math.cos(az)*Math.cos(el)*dist]);
+  let L=look(e,focus);
+  // frame the focus point in the free part of the screen (right of the headline / lower half on phones)
+  const th=Math.tan(FOV/2)*dist;
+  const shift=mobile?mul(L.y,.22*th*ie):mul(L.x,-.34*th*(W/H)*ie);
+  e=add(e,shift); const tgt=add(focus,shift); L=look(e,tgt);
+  cam={e,x:L.x,y:L.y,z:L.z};
+  VP=m4(persp(FOV,W/H,.3,200),L.m);
   hover=ms.on?pick(ms.sx,ms.sy):null; if(hover&&board[idx(hover[0],hover[1])]) hover=null;
 
   // ---- stones instance list
@@ -530,16 +550,16 @@ function frame(ts){
         if(prev){ const a=appear*fade*(.55+.45*b.p*2);
           const hue=[[.45,.95,1],[.62,.7,1],[.8,.62,1]][k]; const cc=k===tree.chosen?[1,.85,.6]:hue;
           // arc between consecutive moves, drawn progressively; 3 offset strands for thickness
-          const SEG=14, span=Math.hypot(p[0]-prev[0],p[2]-prev[2]), lift=.35+span*.12;
+          const SEG=14, span=Math.hypot(p[0]-prev[0],p[2]-prev[2]), lift=Math.min(.35+span*.1,1.1);
           const q=(t)=>[lerp(prev[0],p[0],t),lerp(prev[1],p[1],t)+Math.sin(t*Math.PI)*lift,lerp(prev[2],p[2],t)];
           const upto=Math.floor(SEG*appear);
           for(const o of [0,.018,-.018]) for(let si=0;si<upto;si++){
             const A=q(si/SEG),B=q((si+1)/SEG); A[1]+=o; B[1]+=o;
             pushL(A,[...cc,a*.75]); pushL(B,[...cc,a*.75]); }
           const s=(now*.9+k*.3)%1; const sp=q(s);
-          pushP(sp,1.3,[1,1,1,appear*fade*.9]);
+          pushP(sp,2.2,[1,1,1,appear*fade*.9]);
         }
-        pushP(p,j?1.6:2.4,[.6,.95,1,appear*fade*(j?.7:1)]);
+        pushP(p,j?2.6:4,[.6,.95,1,appear*fade*(j?.7:1)]);
         prev=p;
         if(j===b.path.length-1 && appear>.9 && tree.chosen<0) lab.push({p:add(p,[0,.35,0]),h:`${(b.v*100).toFixed(1)}%<small>+${b.path.length} PLY</small>`,depth:true});
       });
@@ -581,7 +601,7 @@ function frame(ts){
     gl.bufferData(gl.ARRAY_BUFFER,lnData.subarray(0,nl*7),gl.DYNAMIC_DRAW); gl.uniformMatrix4fv(u(PL,'uVP'),false,VP); gl.drawArrays(gl.LINES,0,nl); }
   if(np){ gl.useProgram(PP); gl.bindVertexArray(PTV.v); gl.bindBuffer(gl.ARRAY_BUFFER,PTV.b);
     gl.bufferData(gl.ARRAY_BUFFER,ptData.subarray(0,np*8),gl.DYNAMIC_DRAW); gl.uniformMatrix4fv(u(PP,'uVP'),false,VP);
-    gl.uniform1f(u(PP,'uPx'),.09*RT.h/(2*Math.tan(FOV/2))); gl.drawArrays(gl.POINTS,0,np); }
+    gl.uniform1f(u(PP,'uPx'),.05*RT.h/(2*Math.tan(FOV/2))); gl.drawArrays(gl.POINTS,0,np); }
   gl.depthMask(true); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
   // resolve MSAA
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER,RT.msF); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,RT.scene.f);
