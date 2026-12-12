@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Data for AI that acts — variant C · world model rollout</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Tektur:wght@500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#05070f;--ink:#e3e9ff;--accent:#7ef3ff;--peri:#b9c6ff;--warm:#ffe2b8;
+        --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;--display:"Tektur","Eurostile",sans-serif}
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;color:var(--ink);font-family:var(--mono);-webkit-font-smoothing:antialiased;
+            background:radial-gradient(120% 80% at 70% 30%,#0d1530 0%,#05070f 60%)}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:crosshair}
+  .ui{position:fixed;inset:0;pointer-events:none}
+  nav{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:22px clamp(20px,4vw,56px)}
+  .mark{font-family:var(--display);font-weight:700;font-size:20px;color:var(--peri);display:flex;gap:10px;align-items:center}
+  .mark i{width:14px;height:14px;border:2px solid var(--accent);transform:rotate(45deg);box-shadow:0 0 12px var(--accent)}
+  nav ul{display:flex;gap:28px;list-style:none;font-size:12px;letter-spacing:.22em;color:var(--peri)}
+  .hero{position:absolute;left:clamp(20px,6vw,96px);top:clamp(96px,18vh,200px);max-width:min(600px,90vw)}
+  .eyebrow{font-size:12px;letter-spacing:.32em;color:var(--peri);text-transform:uppercase}
+  h1{font-family:var(--display);font-weight:700;font-size:clamp(44px,7.2vw,100px);line-height:.92;letter-spacing:-.035em;margin:20px 0;
+     text-shadow:0 0 40px rgba(5,7,15,.9)}
+  h1 span{display:block;white-space:nowrap}
+  h1 .acc{color:var(--accent);text-shadow:0 0 28px rgba(126,243,255,.45)}
+  .sub{font-size:clamp(13px,1.25vw,16px);color:#c4cdf5}
+  .tag{position:absolute;font-size:10px;letter-spacing:.22em;white-space:nowrap;padding:5px 8px;border:1px solid;transform:translate(-50%,-100%);
+       background:rgba(5,7,15,.6);backdrop-filter:blur(4px)}
+  .tag.obs{color:var(--peri);border-color:rgba(185,198,255,.45)}
+  .tag.pred{color:var(--accent);border-color:rgba(126,243,255,.6);border-style:dashed}
+  .tag.agent{color:var(--warm);border-color:rgba(255,226,184,.5)}
+  .tag::after{content:"";position:absolute;left:50%;top:100%;width:1px;height:28px;background:currentColor;opacity:.5}
+  .hud{position:absolute;left:clamp(20px,6vw,96px);bottom:clamp(24px,6vh,60px);display:grid;grid-template-columns:auto auto auto;gap:6px 36px;
+       font-size:clamp(10px,1vw,12px);letter-spacing:.2em;color:#6d7bb3}
+  .hud b{display:block;font-family:var(--display);font-size:clamp(18px,2.2vw,30px);letter-spacing:.02em;color:var(--ink);font-weight:500;margin-top:4px}
+  .hud b em{font-style:normal;color:var(--accent)}
+  .pillars{position:absolute;right:clamp(20px,4vw,56px);bottom:clamp(24px,6vh,60px);font-size:11px;letter-spacing:.28em;color:#56649a}
+  .pillars span.on{color:#f0f4ff;text-shadow:0 0 14px rgba(126,243,255,.8)}
+  @media (max-width:720px){ .pillars{display:none} nav ul{gap:16px;font-size:10px} .hero{top:104px} .hud{gap:6px 18px} .tag{font-size:9px} }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div style="position:fixed;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(5,7,15,.85) 0%,rgba(5,7,15,.55) 30%,transparent 55%),linear-gradient(0deg,rgba(5,7,15,.8) 0%,transparent 22%)"></div>
+<div class="ui">
+  <nav><div class="mark"><i></i>LAB</div><ul><li>RESEARCH</li><li>APPROACH</li></ul></nav>
+  <section class="hero">
+    <div class="eyebrow">Applied AI research lab</div>
+    <h1><span>Data for AI</span><span class="acc">that acts</span></h1>
+    <p class="sub">Training data for agents and world models</p>
+  </section>
+  <div class="tag obs" id="tObs">OBSERVED · t</div>
+  <div class="tag pred" id="tPred">PREDICTED · t+1</div>
+  <div class="tag agent" id="tAg">AGENT · π(a|s)</div>
+  <div class="hud">
+    <div>ROLLOUT<b id="hRoll">0000</b></div>
+    <div>VOXELS<b id="hVox">0</b></div>
+    <div>ACTION<b id="hAct"><em>idle</em></b></div>
+  </div>
+  <div class="pillars"><span id="p0">ACTION</span> · <span id="p1">JUDGMENT</span> · <span id="p2">INTELLIGENCE</span></div>
+</div>
+
+<script id="common" type="x-shader/x-common">
+uniform float uTime, uIntro, uScan, uSeed, uCell, uPredW;
+uniform int uN;
+uniform vec2 uMouse; uniform float uMouseOn;
+uniform vec3 uShock;   // xz + start time
+float h2(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
+float vn(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(h2(i),h2(i+vec2(1,0)),f.x),mix(h2(i+vec2(0,1)),h2(i+vec2(1,1)),f.x),f.y); }
+float fbm(vec2 p){ float a=.5,s=0.; for(int i=0;i<4;i++){ s+=a*vn(p); p=p*2.03+17.1; a*=.5; } return s; }
+float terr(vec2 w,float seed){
+  vec2 o=vec2(seed*2.7,seed*1.3);                         // each rollout step shifts the world
+  float n=fbm(w*.085+o);
+  float ridge=1.-abs(vn(w*.05-o*.5)*2.-1.);
+  return max(0.,(n-.36)*8.5+ridge*1.5-.8);
+}
+const float STEP=.32;
+vec2 agentPos(float t){
+  float e=float(uN)*uCell*.36;
+  return vec2(sin(t*.23)*e+sin(t*.61)*e*.25, sin(t*.31+1.)*e*.8+cos(t*.47)*e*.2);
+}
+// height of a cell; returns 1 in pred if this is the prediction ghost
+float cellH(vec2 g, bool ghost, out float pred, out float mouse, out float agent){
+  vec2 w=g*uCell;
+  float dx=w.x-uScan;
+  float hOld=terr(w,uSeed), hNew=terr(w,uSeed+1.);
+  float k=smoothstep(0.,-1.6,dx);                          // cells just behind the scan settle into t+1
+  float h=ghost?hNew:mix(hOld,hNew,k);
+  pred=ghost?step(0.,dx)*step(dx,uPredW):0.;
+  mouse=exp(-dot(w-uMouse,w-uMouse)*.18)*uMouseOn;
+  vec2 a=agentPos(uTime);
+  agent=exp(-dot(w-a,w-a)*.9);
+  float st=uTime-uShock.z; float sd=length(w-uShock.xy);
+  float shock=exp(-abs(sd-st*10.)*1.2)*exp(-st*.7)*1.6;
+  h+=mouse*2.2+agent*.9+shock;
+  float rise=smoothstep(0.,1.,uIntro*1.8-length(g)/float(uN)*1.6);
+  h=(floor(h/STEP)+1.)*STEP*rise;
+  return h;
+}
+</script>
+
+<script id="vsBox" type="x-shader/x-vertex">
+in vec3 aP; in vec3 aN;
+uniform mat4 uVP; uniform vec3 uOff;
+out vec3 vW; out vec3 vN; out vec3 vL; out float vH; out float vPred; out float vM; out float vAg;
+void main(){
+  int n2=uN*uN;
+  bool ghost=gl_InstanceID>=n2;
+  int id=gl_InstanceID-(ghost?n2:0);
+  int ix=id%uN, iz=id/uN;
+  vec2 g=vec2(float(ix),float(iz))-float(uN)*.5+.5;
+  float pred,m,ag;
+  float h=cellH(g,ghost,pred,m,ag);
+  if(ghost && pred<.5){ gl_Position=vec4(2.,2.,2.,1.); return; }
+  vec2 w=g*uCell;
+  float s=ghost?.96:.9;
+  float y0=ghost?max(h-STEP,0.):0.;
+  vec3 pos=vec3(w.x+aP.x*uCell*s,y0+(aP.y+.5)*(h-y0),w.y+aP.z*uCell*s);
+  vL=vec3(aP.x+.5,y0+(aP.y+.5)*(h-y0),aP.z+.5);
+  vW=pos+uOff; vN=aN; vH=h; vPred=pred; vM=m; vAg=ag;
+  gl_Position=uVP*vec4(vW,1.);
+}
+</script>
+<script id="fsBox" type="x-shader/x-fragment">
+precision highp float;
+in vec3 vW; in vec3 vN; in vec3 vL; in float vH; in float vPred; in float vM; in float vAg;
+uniform vec3 uCam; uniform vec3 uOff; uniform vec3 uFog; uniform float uTime, uScan;
+out vec4 o;
+void main(){
+  vec2 f;
+  if(abs(vN.y)>.5) f=vL.xz; else if(abs(vN.x)>.5) f=vec2(vL.z,vL.y/.32); else f=vec2(vL.x,vL.y/.32);
+  vec2 fw=max(fwidth(f),1e-4);
+  vec2 ff=fract(f); vec2 e2=min(ff,1.-ff)/fw;
+  float edge=1.-clamp(min(e2.x,e2.y)-.6,0.,1.);
+  vec3 cyan=vec3(.38,.95,1.), warm=vec3(1.,.86,.66);
+  if(vPred>.5){
+    if(edge<.35) discard;
+    float flick=.75+.25*sin(uTime*20.+vW.x*3.);
+    o=vec4(cyan*1.3*flick,1.); return;
+  }
+  float t=clamp(vH/4.2,0.,1.);
+  bool water=vH<.33;
+  vec3 deep=vec3(.04,.07,.24), low=vec3(.14,.21,.62), mid=vec3(.5,.6,1.), top=vec3(.97,.98,1.);
+  vec3 base=mix(low,mid,smoothstep(.05,.5,t)); base=mix(base,top,smoothstep(.55,1.,t));
+  if(water){ base=deep+cyan*.12*(.5+.5*sin(uTime*2.+vW.x*1.3+vW.z*.9)); }
+  vec3 L=normalize(vec3(-.45,.85,.3));
+  float dif=vN.y>.5?1.05:.26+.6*max(dot(vN,L),0.);
+  if(vN.y<-.5) dif=.1;
+  vec3 col=base*dif;
+  col*=.82+.18*(1.-edge);
+  col+=edge*mix(vec3(.25,.4,1.),cyan,.5)*.22*(vN.y>.5?1.:.5);
+  // scan front glow
+  float sx=vW.x-uOff.x-uScan;
+  float scan=exp(-abs(sx)*2.2);
+  col+=cyan*scan*(.55+edge*.9);
+  col+=cyan*vM*(.25+edge*.9);
+  col+=warm*vAg*(vN.y>.5?1.1:.5);
+  float d=length(vW-uCam);
+  col=mix(col,uFog,1.-exp(-d*d*.0005));
+  col*=1.+.6*smoothstep(2.,4.5,vH)*(vN.y>.5?1.:0.);
+  o=vec4(col,1.);
+}
+</script>
+
+<script id="vsAg" type="x-shader/x-vertex">
+uniform mat4 uVP; uniform vec3 uOff; uniform float uPx;
+out float vK;
+void main(){
+  float k=float(gl_VertexID);
+  float tt=uTime-k*.045;
+  vec2 a=agentPos(tt);
+  vec2 g=floor(a/uCell+float(uN)*.5)-float(uN)*.5+.5;
+  float pred,m,ag;
+  float h=cellH(g,false,pred,m,ag);
+  vec3 p=vec3(a.x,h+.55+(k<.5?sin(uTime*3.)*.12:0.)+k*.006,a.y)+uOff;
+  vec4 cp=uVP*vec4(p,1.);
+  gl_Position=cp;
+  vK=k/70.;
+  gl_PointSize=uPx*(k<.5?2.6:mix(1.,.25,vK))/cp.w;
+}
+</script>
+<script id="fsAg" type="x-shader/x-fragment">
+precision highp float;
+in float vK; out vec4 o;
+void main(){
+  vec2 q=gl_PointCoord-.5; float d=dot(q,q)*4.; if(d>1.) discard;
+  vec3 c=mix(vec3(1.,.92,.78),vec3(.4,.95,1.),smoothstep(0.,.3,vK));
+  o=vec4(c*exp(-d*3.)*(1.-vK)*1.4,1.);
+}
+</script>
+
+<script>
+(()=>{
+const cv=document.getElementById('gl');
+const gl=cv.getContext('webgl2',{antialias:true,alpha:true,premultipliedAlpha:true,powerPreference:'high-performance'});
+if(!gl){alert('WebGL2 required');return;}
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const COMMON=document.getElementById('common').textContent;
+const HDR='#version 300 es\nprecision highp float;\n';
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o;}
+function prog(vs,fs){const p=gl.createProgram();
+  gl.attachShader(p,sh(gl.VERTEX_SHADER,HDR+COMMON+document.getElementById(vs).textContent));
+  gl.attachShader(p,sh(gl.FRAGMENT_SHADER,HDR+document.getElementById(fs).textContent));
+  gl.linkProgram(p); if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw gl.getProgramInfoLog(p); return p;}
+const PB=prog('vsBox','fsBox'), PA=prog('vsAg','fsAg');
+const names=['uVP','uOff','uTime','uIntro','uScan','uSeed','uCell','uPredW','uN','uMouse','uMouseOn','uShock','uCam','uFog','uPx'];
+const UB={},UA={}; names.forEach(n=>{UB[n]=gl.getUniformLocation(PB,n);UA[n]=gl.getUniformLocation(PA,n);});
+
+// unit cube with normals
+const F=[[0,1,0],[0,-1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]], V=[];
+for(const n of F){ const a=n.findIndex(v=>v!==0), u=(a+1)%3, w=(a+2)%3;
+  const c=[[-.5,-.5],[.5,-.5],[.5,.5],[-.5,-.5],[.5,.5],[-.5,.5]];
+  const tri=n[a]>0?c:[c[0],c[2],c[1],c[3],c[5],c[4]];
+  for(const [s,t] of tri){const p=[0,0,0];p[a]=n[a]*.5;p[u]=s;p[w]=t;V.push(...p,...n);} }
+const vao=gl.createVertexArray(); gl.bindVertexArray(vao);
+const vb=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,vb); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(V),gl.STATIC_DRAW);
+const lp=gl.getAttribLocation(PB,'aP'), ln=gl.getAttribLocation(PB,'aN');
+gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp,3,gl.FLOAT,false,24,0);
+gl.enableVertexAttribArray(ln); gl.vertexAttribPointer(ln,3,gl.FLOAT,false,24,12);
+const vaoA=gl.createVertexArray();
+
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],mul=(a,s)=>a.map(x=>x*s);
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],norm=a=>mul(a,1/Math.hypot(...a));
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const lerp=(a,b,t)=>a+(b-a)*t;
+function persp(f,a,n,fr){const t=1/Math.tan(f/2);return[t/a,0,0,0,0,t,0,0,0,0,(fr+n)/(n-fr),-1,0,0,2*fr*n/(n-fr),0];}
+function look(e,c){const z=norm(sub(e,c)),x=norm(cross([0,1,0],z)),y=cross(z,x);
+  return{m:[x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,e),-dot(y,e),-dot(z,e),1],x,y,z};}
+function m4(a,b){const o=new Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s;}return o;}
+function proj(M,p){const x=M[0]*p[0]+M[4]*p[1]+M[8]*p[2]+M[12],y=M[1]*p[0]+M[5]*p[1]+M[9]*p[2]+M[13],w=M[3]*p[0]+M[7]*p[1]+M[11]*p[2]+M[15];
+  return w>0?[(x/w*.5+.5)*W,(.5-y/w*.5)*H]:null;}
+
+let W,H,mobile,N,CELL=.46;
+const FOV=.62;
+function resize(){W=innerWidth;H=innerHeight;mobile=W/H<.9;const dpr=Math.min(devicePixelRatio||1,2);
+  cv.width=W*dpr|0;cv.height=H*dpr|0;gl.viewport(0,0,cv.width,cv.height);N=mobile?44:68;
+  document.getElementById('hVox').textContent=(N*N).toLocaleString('en');}
+addEventListener('resize',resize);resize();
+
+const ms={x:0,y:0,sx:0,sy:0,on:0,ton:0,w:[0,0],px:0,py:0};
+addEventListener('pointermove',e=>{ms.x=e.clientX/W*2-1;ms.y=1-e.clientY/H*2;ms.ton=1;ms.px=e.clientX;ms.py=e.clientY;});
+document.addEventListener('pointerleave',()=>ms.ton=0);
+let cam, off=[0,0,0], shock=[0,0,-99], now=0;
+function groundHit(nx,ny){const t=Math.tan(FOV/2);
+  const d=norm(add(add(mul(cam.z,-1),mul(cam.x,nx*t*W/H)),mul(cam.y,ny*t)));
+  if(d[1]>=0) return null; const s=-cam.e[1]/d[1]; const p=add(cam.e,mul(d,s)); return [p[0]-off[0],p[2]-off[2]];}
+cv.addEventListener('pointerdown',e=>{const g=groundHit(e.clientX/W*2-1,1-e.clientY/H*2); if(g) shock=[g[0],g[1],now];});
+
+const tags={obs:document.getElementById('tObs'),pred:document.getElementById('tPred'),ag:document.getElementById('tAg')};
+const hRoll=document.getElementById('hRoll'), hAct=document.getElementById('hAct'), pills=[0,1,2].map(i=>document.getElementById('p'+i));
+const SWEEP=7; const heroEl=document.querySelector('.hero');
+let start=performance.now();
+function agentPos(t,e){return[Math.sin(t*.23)*e+Math.sin(t*.61)*e*.25,Math.sin(t*.31+1)*e*.8+Math.cos(t*.47)*e*.2];}
+const ACTS=['explore','grasp','navigate','inspect','plan','reach'];
+
+function frame(ts){
+  now=Math.max(0,ts-start)/1000*(reduce?.4:1);
+  ms.sx=lerp(ms.sx,ms.x,.05);ms.sy=lerp(ms.sy,ms.y,.05);ms.on=lerp(ms.on,ms.ton,.06);
+  const ext=N*CELL*.5;
+  const cyc=now/SWEEP, seed=Math.floor(cyc), fr=cyc-seed;
+  const scan=-ext-2+fr*(2*ext+4);
+  off=mobile?[0,-1.6,0]:[ext*.78,-1.2,0];
+  const intro=Math.min(now/3.5,1), ie=1-Math.pow(1-intro,3);
+  const az=-.62+Math.sin(now*.05)*.12+ms.sx*.22, el=.58-ms.sy*.08+(1-ie)*.25;
+  const R=(mobile?ext*4.6:ext*2.95)*(1+(1-ie)*.35);
+  const tgt=[off[0]*.42,off[1]+(mobile?2.6:0),0];
+  const e=add(tgt,[Math.sin(az)*Math.cos(el)*R,Math.sin(el)*R,Math.cos(az)*Math.cos(el)*R]);
+  const L=look(e,tgt); cam={e,x:L.x,y:L.y,z:L.z};
+  const VP=m4(persp(FOV,W/H,.5,200),L.m);
+  const mh=ms.ton?groundHit(ms.sx,ms.sy):null; if(mh) ms.w=mh;
+
+  gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+  const setU=(U)=>{
+    gl.uniformMatrix4fv(U.uVP,false,VP); gl.uniform3fv(U.uOff,off);
+    gl.uniform1f(U.uTime,now); gl.uniform1f(U.uIntro,intro); gl.uniform1f(U.uScan,scan); gl.uniform1f(U.uSeed,seed);
+    gl.uniform1f(U.uCell,CELL); gl.uniform1f(U.uPredW,3.2); gl.uniform1i(U.uN,N);
+    gl.uniform2fv(U.uMouse,ms.w); gl.uniform1f(U.uMouseOn,mh?ms.on:0); gl.uniform3fv(U.uShock,shock);
+    gl.uniform3fv(U.uCam,e); gl.uniform3f(U.uFog,.03,.045,.1);
+    gl.uniform1f(U.uPx,.32*cv.height/(2*Math.tan(FOV/2)));
+  };
+  gl.useProgram(PB); setU(UB); gl.bindVertexArray(vao);
+  gl.drawArraysInstanced(gl.TRIANGLES,0,36,N*N*2);
+  gl.useProgram(PA); setU(UA); gl.bindVertexArray(vaoA);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE); gl.depthMask(false);
+  gl.drawArrays(gl.POINTS,0,70);
+  gl.depthMask(true);
+
+  // HTML tags pinned to world positions
+  const zEdge=-ext*.55;
+  const place=(el,p,show)=>{const s=proj(VP,p); if(!s||!show){el.style.opacity=0;return;}
+    const hr=heroEl.getBoundingClientRect(); const over=s[0]<hr.right+40&&s[1]>hr.top-40&&s[1]<hr.bottom+60;
+    el.style.opacity=over?0:Math.min(1,(now-2.5)); el.style.left=s[0]+'px'; el.style.top=(s[1]-28)+'px';};
+  place(tags.obs,add(off,[Math.max(scan-3.5,-ext+1),4.2,zEdge]),scan>-ext+2);
+  place(tags.pred,add(off,[Math.min(scan+1.6,ext-1),5.4,zEdge]),scan<ext-1);
+  const ap=agentPos(now,N*CELL*.36);
+  place(tags.ag,add(off,[ap[0],4.0,ap[1]]),true);
+  hRoll.textContent=String(seed).padStart(4,'0')+'.'+String(Math.floor(fr*100)).padStart(2,'0');
+  const act=mh&&ms.on>.5?'<em>user·lift</em>':'<em>'+ACTS[Math.floor(now/2.3)%ACTS.length]+'</em>';
+  if(hAct.innerHTML!==act) hAct.innerHTML=act;
+  const ph=fr<.34?0:fr<.67?1:2; pills.forEach((p,i)=>p.classList.toggle('on',i===ph));
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
